@@ -1,0 +1,9 @@
+# Copy to local.properties (git-ignored). Android Studio adds sdk.dir itself.
+
+# URL of your deployed Cloudflare Worker (see worker/README.md). Leave blank to disable push.
+famlink.notifyUrl=https://famlink-push.YOUR-SUBDOMAIN.workers.dev/notify
+
+# Point the debug app at the Firebase Emulator Suite instead of the real project.
+# 10.0.2.2 = your computer, as seen from the Android Emulator.
+famlink.useEmulator=false
+famlink.emulatorHost=10.0.2.2

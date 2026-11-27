@@ -1,0 +1,119 @@
+rules_version = '2';
+
+// FamLink security rules.
+//
+// The server never sees plaintext, but these rules still matter: they decide WHO can put
+// encrypted blobs WHERE. Without them, anyone with the app's (public) Firebase config could
+// spam inboxes or read who talks to whom.
+//
+// Note: get()/exists() calls inside rules are billed as document reads.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isMe(uid) { return signedIn() && request.auth.uid == uid; }
+    function validUid(u) { return u is string && u.matches('^[A-Za-z0-9]{1,128}$'); }
+
+    // users/{uid} holds only my FCM push token. Nobody else can read it (the push Worker uses
+    // admin credentials). No 'list' anywhere = no way to enumerate users.
+    match /users/{uid} {
+      allow get: if isMe(uid);
+      allow list: if false;
+      allow create, update: if isMe(uid)
+        && request.resource.data.keys().hasOnly(['fcmToken'])
+        && request.resource.data.fcmToken is string
+        && request.resource.data.fcmToken.size() < 4096;
+      allow delete: if isMe(uid);
+
+      // users/{uid}/trusted/{contactUid} exists  <=>  contactUid may write to uid's inbox.
+      match /trusted/{contactUid} {
+        allow get: if isMe(uid);
+        allow list: if false;
+        allow create, update: if isMe(uid)
+          && contactUid != uid
+          && validUid(contactUid)
+          && request.resource.data.keys().hasOnly(['addedAt'])
+          && request.resource.data.addedAt == request.time;
+        allow delete: if isMe(uid);
+      }
+    }
+
+    // inboxes/{uid}/messages/{msgId}: encrypted messages waiting for uid to download them.
+    match /inboxes/{uid}/messages/{msgId} {
+      // Only the owner reads (with a bounded query) and deletes after delivery.
+      allow get: if isMe(uid);
+      allow list: if isMe(uid) && request.query.limit <= 100;
+      allow delete: if isMe(uid);
+      allow update: if false;
+
+      // Anyone the owner trusts may drop a message in, as themselves, timestamped by the server.
+      allow create: if signedIn()
+        && request.auth.uid != uid
+        && msgId.size() <= 64
+        && request.resource.data.keys().hasOnly(['from', 'n', 'c', 'sentAt'])
+        && request.resource.data.from == request.auth.uid
+        && request.resource.data.sentAt == request.time
+        && request.resource.data.n is string && request.resource.data.n.size() <= 64
+        && request.resource.data.c is string && request.resource.data.c.size() <= 12000
+        && exists(/databases/$(database)/documents/users/$(uid)/trusted/$(request.auth.uid));
+    }
+
+    // inboxes/{uid}/media/{msgId}: one encrypted photo or voice note (raw bytes, <= ~950 KB).
+    // Same idea as messages: trusted senders write, the owner fetches by id and deletes.
+    match /inboxes/{uid}/media/{mediaId} {
+      allow get: if isMe(uid);
+      allow list: if false;           // fetched by id only, never queried
+      allow delete: if isMe(uid);
+      allow update: if false;
+
+      allow create: if signedIn()
+        && request.auth.uid != uid
+        && mediaId.size() <= 64
+        && request.resource.data.keys().hasOnly(['from', 'n', 'c', 'sentAt'])
+        && request.resource.data.from == request.auth.uid
+        && request.resource.data.sentAt == request.time
+        && request.resource.data.n is string && request.resource.data.n.size() <= 64
+        && request.resource.data.c is bytes && request.resource.data.c.size() <= 950000
+        && exists(/databases/$(database)/documents/users/$(uid)/trusted/$(request.auth.uid));
+    }
+
+    // pairing/{FAM-XXXX-XXXX}: short-lived manual pairing codes (5 minutes, single response).
+    match /pairing/{code} {
+      function fresh(d) { return request.time < d.createdAt + duration.value(5, 'm'); }
+      function validPeer(m) {
+        return m.keys().hasOnly(['uid', 'pk', 'name', 'av'])
+          && m.keys().hasAll(['uid', 'pk', 'name', 'av'])
+          && validUid(m.uid)
+          && m.pk is string && m.pk.size() == 44
+          && m.name is string && m.name.size() > 0 && m.name.size() <= 24
+          && m.av is string && m.av.size() <= 16;
+      }
+
+      allow create: if signedIn()
+        && code.matches('^FAM-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$')
+        && request.resource.data.keys().hasOnly(['uid', 'pk', 'name', 'av', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.pk is string && request.resource.data.pk.size() == 44
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 24
+        && request.resource.data.av is string && request.resource.data.av.size() <= 16;
+
+      // You must already know the exact code to read it. Listing codes is impossible.
+      allow get: if signedIn() && (resource.data.uid == request.auth.uid || fresh(resource.data));
+      allow list: if false;
+
+      // The person who typed the code adds their own info, once, before it expires.
+      allow update: if signedIn()
+        && resource.data.uid != request.auth.uid
+        && fresh(resource.data)
+        && !('resp' in resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['resp'])
+        && validPeer(request.resource.data.resp)
+        && request.resource.data.resp.uid == request.auth.uid;
+
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+  }
+}

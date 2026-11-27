@@ -1,0 +1,10 @@
+{
+  // FamLink push relay. Free Cloudflare Workers plan: 100k requests/day.
+  "name": "famlink-push",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01"
+  // Secret (set with `npx wrangler secret put GCP_SERVICE_ACCOUNT`, never in this file):
+  //   GCP_SERVICE_ACCOUNT = the JSON key of a service account that can read Firestore
+  //                         and send FCM messages. See worker/README.md.
+  // The Firebase project ID is read from that key, so nothing account-specific lives here.
+}
